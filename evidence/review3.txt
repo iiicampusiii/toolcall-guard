@@ -5,3 +5,8 @@ returned HTTP 404 (free period ended); the solar-mini4:free attempt hit the 560s
 with zero output and was stopped (exit 124).
 
 There is no pass 3 verdict. The mandatory two passes are review1.txt and review2.txt.
+
+Second attempt (focused R1-R9 verification, same model):
+- upstage/solar-mini4:free -> hit the 420s budget with zero output and was stopped (exit 124)
+
+Still no verdict. The mandatory two passes are review1.txt and review2.txt, both PASS with no critical/major.

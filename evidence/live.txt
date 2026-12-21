@@ -1,6 +1,6 @@
 # Live verification — toolcall-guard
 URL: https://github.com/iiicampusiii/toolcall-guard
-HTTP: 200
+HTTP 200 (curl)
 README size (bytes via API): 5378
 cover.png size (bytes via API): 45010
 evidence/review1.txt size (bytes via API): 11451

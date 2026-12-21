@@ -1,0 +1,7 @@
+# Confirmation attempt — no verdict
+
+Pass 3 was attempted as a fresh confirmation process. All alternative free Nous models
+returned HTTP 404 (free period ended); the solar-mini4:free attempt hit the 560s budget
+with zero output and was stopped (exit 124).
+
+There is no pass 3 verdict. The mandatory two passes are review1.txt and review2.txt.

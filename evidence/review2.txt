@@ -1,0 +1,125 @@
+# Blind review pass 2
+Model: upstage/solar-mini4:free (Nous)
+Date: 2026-12-21
+Scope: every file in the repo, plus evidence/review1.txt (pass 1) and evidence/tests.txt (96 tests at the time of this pass).
+Method: read every file; re-verified F1-F7; fuzzed the CLI (900 cases) and the API (1500 cases); patched naive.py in a disposable copy and ran the suite; checked PAIN.md against the live GitHub API; parsed ARCHITECTURE.svg; scanned for PII/secrets.
+Verdict: PASS (no critical/major). New minor findings R1-R9 after the F1-F7 fixes.
+Note: R1-R9 were addressed after this pass. review3 re-verifies every finding and adds any new one.
+
+---
+MODEL: upstage/solar-mini4:free
+
+Pass: 2 (fresh process, independent of pass 1).
+Read evidence/review1.txt first. Scope: every file in toolcall-guard (README, DESIGN, DESCRIPTION, ROADMAP, SECURITY, CONTRIBUTING, pyproject.toml, toolcall/, tests/, examples/, evidence/*, ARCHITECTURE.svg as text).
+No repo files modified; no installs; no subagents; no publish or push.
+
+SUITE AND EVIDENCE
+
+python3 -m unittest discover -s tests -> Ran 85 tests, OK, exit 0.
+
+evidence/tests.txt lists the same 85 test names as the current suite (85/85, no missing and no extra).
+evidence/before_after.txt matches the current examples/before_after.py output exactly.
+
+Naive control: I copied the repo to /tmp/tc_review (repo untouched), patched naive.py in the copy to correct behaviour, and ran the suite. Exactly the four naive-specific tests failed; the 81 guard/regression tests passed. The control is genuine and the suite is not tautological.
+
+CLI fuzz: 900 cases with random JSON values for assemble, check, and require. Zero exits outside 0/2/3/4 and zero tracebacks.
+API fuzz: 1500 cases with well-formed ToolCallChunk/exact-key dicts and string tool_names. Zero crashes. Targeted repros below cover the malformed and extra-field cases.
+
+PAIN.md: the titles, states, and comment counts for all four issues match the live GitHub API. I did not re-fetch every quoted comment or date.
+
+ARCHITECTURE.svg parses; its 29 foreignObject labels match the flow. Secret/PII scan: clean (no emails, tokens, home paths, or key shapes outside review1's own description).
+
+Examples CLI: fragmented assemble exits 0 with the expected call; check exits 0; require exits 0; calls_none exits 4.
+
+F1-F7 RE-VERIFICATION
+
+F1 fixed. require_tool_call and run_call reject non-string names with invalid_tool_call; the CLI exits 4 with JSON and no traceback. The test covers list and None names and run_call.
+
+F2 fixed. The CLI catches ValueError/TypeError around _load, parsing, and feed. Malformed JSON, missing files, and a no-id fragment with two pending calls all exit 2 with clean JSON and no traceback. The 900-case fuzz found no exit 1 or traceback. Note: run_stream still raises ValueError for an id-less fragment with multiple pending calls, but DESIGN:72-73 documents that raise for the assembler and the CLI surfaces it as exit 2; that is documented behaviour, not a new defect.
+
+F3 fixed. title, description, $schema, and default are in the allowlist, the validate.py docstring, DESIGN, evidence/DESIGN, and README. They are accepted and ignored; a wrong-typed value still errors. No test covers this (R8).
+
+F4 fixed. DESIGN.md:120-121 and evidence/DESIGN.md:120-121 include invalid_tool_call. The CLI emits it and exits 4. Verified.
+
+F5 partial. review1.txt exists; review2.txt does not. DESIGN.md:145 and evidence/DESIGN.md:145 still claim both. R1.
+
+F6 behaviour is intentional and documented elsewhere. C0 is refused; DEL/C1 are accepted; DESIGN, README, and evidence/DESIGN say C0 is refused and DEL/C1 are legal. But repair.py:9-11 and the first sentence of DESIGN:23 and evidence/DESIGN.md:23 still say "raw control characters ... refused", which is false for DEL/C1. R2.
+
+F7 fixed. DESCRIPTION.md:6 now says semantics-changing malformed JSON is refused and fence/BOM/trailing commas are repaired. repair_json still repairs trailing commas and test_repair still asserts it. Verified.
+
+FINDINGS
+
+R1 (F5 residual) - severity: minor
+file: DESIGN.md:145 and evidence/DESIGN.md:145
+reproduction: ls evidence/ shows DESIGN.md, PAIN.md, before_after.txt, review1.txt, and tests.txt, but no review2.txt. grep -n review2 DESIGN.md shows line 145 claiming it exists.
+minimal fix: delete ", evidence/review2.txt" from the sentence, or add the actual review2 artifact. Do not reference a file that is not in the tree.
+
+R2 (F6 residual) - severity: minor
+file: toolcall/repair.py:9-11; DESIGN.md:23-25; evidence/DESIGN.md:23-25
+reproduction: repair_json('{"a":"x\\x7fy"}') accepts DEL; C0 \\x01 is rejected. The lines say "raw control characters ... refused", but DEL/C1 are accepted. The next DESIGN sentence correctly says DEL/C1 are legal.
+minimal fix: reword to "C0 control characters (U+0000-U+001F)" in repair.py and the first DESIGN sentence, and keep the DEL/C1 clarification. If the requirement is literally every Cc character, change the behaviour and reject DEL/C1; the current documents choose the former, so reword rather than change code.
+
+R3 (new) - severity: minor
+file: toolcall/cli.py:53-57 and 77 (cmd_assemble)
+reproduction:
+  printf '{}' > /tmp/e.json; python -m toolcall assemble --chunks /tmp/e.json -> exit 0, {"ok":true,"calls":[]}
+  printf '[{"call_id":5,"name":"a","args":"{}","index":0}]' > /tmp/i.json; python -m toolcall assemble --chunks /tmp/i.json -> exit 0 with call_id 5
+  printf '[{"call_id":"c1","name":7,"args":"{}","index":0}]' > /tmp/n.json; python -m toolcall assemble --chunks /tmp/n.json -> exit 0 with name 7
+  printf '[{"call_id":"c1","name":"a","args":"{}","index":"x"}]' > /tmp/x.json; python -m toolcall assemble --chunks /tmp/x.json -> exit 0 (index ignored)
+minimal fix: after _load, require isinstance(raw, list); for each item require a dict with call_id str, name str or None, args str, and index int; otherwise return _emit_error("invalid_input", ..., 2). Add regression tests. The existing non-array test uses a non-empty object, so it misses the empty-object and wrong-field-type cases.
+
+R4 (new) - severity: minor
+file: toolcall/guard.py:65-77 (run_stream)
+reproduction:
+  run_stream([{"call_id":"c1","name":"a","args":"{}","type":"function_call"}], {"a": lambda **kw: "ran"}) -> TypeError: unexpected keyword argument 'type'
+  run_stream([{"call_id":"c1","name":"a","args":{"x":1}}], {"a": lambda **kw: "ran"}) -> TypeError: sequence item 0: expected str instance, dict found
+minimal fix: validate or normalize dict chunks (known ToolCallChunk keys only, or reject unknown keys; args must be str or None). On violation, return an observation with code invalid_tool_call, or raise a clean ValueError the caller can catch, instead of letting ToolCallChunk or join exceptions escape. Add a regression test. The CLI path is clean (exit 2); the API path is not.
+
+R5 (new) - severity: minor
+file: toolcall/validate.py:18-33 (integer), 36-39 (_matches), 167-175 (_enum_matches); the module docstring line 1 claims a draft-07 subset
+reproduction:
+  validate({"x":1.0}, {"type":"object","properties":{"x":{"type":"integer"}}}) -> ["$.x: expected integer, got number"]
+  validate({"x":1.0}, {"type":"object","properties":{"x":{"enum":[1]}}}) -> []
+minimal fix: in _type_ok, accept int (not bool) or float with .is_integer() for "integer"; keep bool excluded. This aligns with draft-07 and with the enum's numeric equality. Add a regression test for 1.0 and 1e2. The alternative, documenting that integer requires an int token, leaves the enum inconsistency; the former is correct.
+
+R6 (new) - severity: minor
+file: toolcall/observe.py:106 (allowed = set(tool_names))
+reproduction:
+  require_tool_call([{"name":"ab","args":{}}], "ab") -> ok False, code unknown_tool (the string is iterated as characters)
+  require_tool_call([{"name":"a","args":{}}], ["a", ["b"]]) -> TypeError: cannot use 'list' as a set element
+minimal fix: validate that tool_names is a list or tuple of str before building the set; on violation, return an observation with code invalid_tool_call or invalid_arguments and a hint. Add regression tests. This is the same unhashable-membership root cause as F1, now on the tool-list side.
+
+R7 (new, documentation) - severity: minor
+file: README.md:99-100
+reproduction:
+  python -m toolcall check --args /missing --schema examples/schema.json -> exit 2 with code invalid_input, but README's "2 invalid arguments/schema" does not mention unreadable or invalid JSON.
+  python -m toolcall require --calls <JSON object> --tools a -> exit 4 with code invalid_tool_call, but README's "4 no/unknown/ambiguous tool call" does not mention malformed call shapes.
+  DESIGN.md:123-128 is precise.
+minimal fix: mirror DESIGN in README: "2 invalid JSON or unreadable input (code invalid_input); 3 incomplete; 4 no/unknown/ambiguous/malformed call shape (code invalid_tool_call)". Or label the README list a summary and add the missing cases.
+
+R8 (new, test coverage) - severity: minor
+file: tests/test_cli.py:29-43; tests/test_validate.py has no annotation test
+reproduction: grep -R "title" tests/ returns no hits, so F3's accept-and-ignore behaviour is untested. The F2 assemble paths for malformed JSON and missing files are manually verified but untested; the tests cover check's malformed and missing files, not assemble's.
+minimal fix: add tests for annotations accepted and ignored (and a wrong-typed value still erroring), and for assemble malformed JSON, missing file, top-level empty object, and non-string name exiting 2. This also guards R3.
+
+R9 (new, repository completeness) - severity: minor
+file: README.md:132 ("MIT") and pyproject.toml:11 and 14 (MIT); no LICENSE file
+reproduction: ls LICENSE* COPYING* returns none in toolcall-guard or the parent repo, while README and pyproject claim MIT.
+minimal fix: add a standard MIT LICENSE file with the project's copyright holder, or remove the MIT claim; keep pyproject and README consistent. This is publication and legal hygiene, not a runtime defect.
+
+VERDICT
+
+PASS (no critical/major). The F1-F7 fixes hold, the suite is green at 85 tests, and the new issues are minor input-validation, documentation, test-coverage, and license-hygiene gaps. None affects valid inputs or the previously reported F1-F7 fixes.
+
+If the publication gate is zero-minors, fix R3, R4, and R5 first (code), then R1, R2, and R7 (wording), add the R8 tests, and add the R9 license file.
+
+---
+# Pass 3 attempts (not a verdict)
+
+A third confirmation pass was attempted in fresh processes with these models:
+- meituan/longcat-2.5:free -> HTTP 404, free period ended (16s, no output)
+- tencent/hy4-flash:free -> HTTP 404, free period ended (13s, no output)
+- stepfun/step-5-preview:free -> HTTP 404, free period ended (16s, no output)
+- upstage/solar-mini4:free -> the pass hit the 560s budget with zero output and was stopped (exit 124)
+
+No third review verdict exists. This file records the attempts honestly; it is not a PASS.

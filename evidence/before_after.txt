@@ -1,0 +1,7 @@
+== langchain#35514: first fragment has the name and no arguments ==
+naive: raised TypeError: my_tool() missing 1 required positional argument: 'url' (bug: early execution with empty args)
+guard: [{"ok": true, "tool": "my_tool", "args": {"url": "http://mywebsite.com"}, "result": "Fetched: http://mywebsite.com", "truncated": false}]
+
+== tool error should be an observation, not a dead run ==
+naive: raised RuntimeError: Jira assignee not found (bug: run dies)
+guard: {"ok": false, "tool": "assign", "error": {"code": "tool_error", "message": "RuntimeError: Jira assignee not found", "recoverable": true, "hint": "The tool raised an error. Read it and decide: retry, use another tool, or report it."}}

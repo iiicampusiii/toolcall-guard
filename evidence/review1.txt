@@ -1,0 +1,87 @@
+# Blind review pass 1
+Model: upstage/solar-mini4:free (Nous)
+Date: 2026-12-21
+Scope: README, DESIGN, DESCRIPTION, ROADMAP, SECURITY, CONTRIBUTING, pyproject.toml, toolcall/, tests/, examples/, evidence/PAIN.md, evidence/DESIGN.md, evidence/tests.txt, evidence/before_after.txt, ARCHITECTURE.svg (as text)
+Method: read every in-scope file; ran the suite (85 tests, OK); fuzzed repair_json and validate; exercised the CLI on adversarial inputs; checked the naive control.
+Verdict: PASS (no critical/major). Seven minor findings F1-F7.
+Note: F1-F7 were addressed after this pass. review2 re-verifies every finding and adds any new one.
+
+---
+MODEL: upstage/solar-mini4:free
+
+VERDICT: PASS (no critical/major). All 11 known items hold on the current tree for their stated inputs. Seven minor findings remain (F1-F7). F6 is the only one that touches a known item (item 4) and is a literal control-character gap, not an integrity or security failure.
+
+METHOD / GROUND RULES
+- Read every file in scope, plus examples/, evidence/, and ARCHITECTURE.svg (XML-parsed, labels extracted).
+- Ran the documented suite: python3 -m unittest discover -s tests -> Ran 79 tests, OK, exit 0. pytest is not installed in this environment; the repo and CONTRIBUTING specify unittest, so that is not a defect.
+- Exercised the CLI on examples and adversarial inputs: exit codes, stdout JSON, tracebacks.
+- Fuzzed repair_json with 3000 valid JSON documents (commas, braces, brackets, quotes, backslashes, escapes inside strings) plus targeted trailing-comma cases.
+- Fuzzed validate with malformed keyword types, nested schemas, and non-dict schemas; checked for raises and for unintended execution.
+- Checked the naive control by patching a disposable copy outside the repo to fix the four naive bugs; the reviewed tree and its files were not modified.
+
+KNOWN ITEMS (re-verified, not assumed)
+1. PASS. run_stream with two complete calls and one truncated call executes both complete calls once with full args and returns incomplete_tool_call for the third; incomplete-first and valid-JSON-but-non-object incomplete variants also pass. CLI assemble exits 3 and includes the complete calls, including a complete call with a trailing comma that gets repaired before output. The only exception path in run_stream is the documented id-less fragment with multiple pending calls (F2), which is malformed input, not a mixed complete/incomplete stream.
+2. PASS. Two calls (same tool or different tools) return ambiguous_tool_call; CLI require exits 4. Duplicate ToolCall objects are also ambiguous.
+3. PASS. run_call, run_tool, and require_tool_call reject None, "", 0, False, [], "null", "[]", 1, and True with invalid_arguments and no execution. A JSON-object string such as '{"x":1}' is also rejected as a non-object, not converted. Schema is never consulted when args is not a dict.
+4. PASS for C0. \x01-\x1f, tab, newline, CR, and NUL inside strings are refused by repair_json and reported as incomplete_tool_call by run_stream; they are never stripped. F6: DEL (U+007F) and C1 (U+0080-U+009F) are accepted and executed. RFC 8259 only forbids U+0000-U+001F, so this is JSON-legal, but it is a literal gap against "raw control characters ... refused".
+5. PASS both directions: 1 vs [True], True vs [1], 0 vs [False], False vs [0], and True vs [False] are all rejected; 1.0 vs [1] correctly passes as number equality.
+6. PASS for the listed keywords and more: oneOf, anyOf, const, minProperties, pattern, $ref, format, if/then/else, dependentRequired, propertyNames, contains, exclusiveMinimum, multipleOf, prefixItems, additionalItems, not, min/maxContains, and similar. F3 is about four annotation keywords, not these.
+7. PASS. ToolCall objects with valid object args are accepted and exactly one is enforced; null, list, and bad-JSON args return invalid_arguments; non-mapping calls return invalid_tool_call.
+8. PASS for the stated inputs. CLI require exits 4 with invalid_tool_call for an object input, non-mapping elements, nested lists, null elements, and scalar/string inputs; no traceback. F1 is an adjacent unhashable-name mapping that still tracebacks.
+9. PASS. enum:5, required:5, minimum:"0", properties:[], items:"nope", plus wrong bool/int/float/list/dict types and nested cases return errors and never raise in validate; run_tool/run_stream return invalid_arguments without executing. A cyclic non-JSON dict raises RecursionError inside validate, but run_tool/run_stream catch it; it is not JSON-representable input.
+10. PASS. 3000-case fuzz returned valid JSON unchanged with repairs=[]; trailing commas outside strings were repaired, including nested arrays/objects and mixed valid/invalid input; run_stream reported stripped_markdown_fence, stripped_bom, and removed_trailing_commas, and reported no repairs for a valid string containing commas and braces.
+11. PASS. run_stream([]) returns a no_tool_call observation; two complete calls both execute; incomplete calls are reported; a tool exception in one complete call does not stop the others.
+
+FINDINGS
+
+F1
+severity: minor
+file: toolcall/observe.py:142 (set membership), toolcall/guard.py:17 (dict membership)
+reproduction: require_tool_call([{"name": ["x"], "args": {}}], ["x"]) raises TypeError: cannot use 'list' as a set element (unhashable type: 'list'). A dict name raises the same. CLI: echo '[{"name":["x"],"args":{}}]' > /tmp/c.json; python -m toolcall require --calls /tmp/c.json --tools x -> exit 1 with a TypeError traceback. run_call with the same call also raises TypeError.
+fix: before the allowed-set/dict membership check, require isinstance(call.get("name"), str) (and same for run_call's name); otherwise return invalid_tool_call in require_tool_call or unknown_tool/invalid_arguments in run_call. Do not rely on set/dict membership for an unvalidated name.
+
+F2
+severity: minor
+file: toolcall/cli.py:21-24 (_load), 31-35 (cmd_assemble), 60-62 (cmd_check), 71-72 (cmd_require); docstring at cli.py:3-8
+reproduction: printf '{bad' > /tmp/bad.json; python -m toolcall check --args /tmp/bad.json --schema examples/schema.json -> exit 1 with json.decoder.JSONDecodeError traceback. A missing --args or --schema file -> exit 1 FileNotFoundError. assemble on two pending calls plus a fragment with an empty call_id -> ValueError traceback and exit 1 (chunks.py:96-99 documents the raise, but run_stream and the CLI do not surface it as an observation or a clean exit).
+fix: catch OSError, json.JSONDecodeError, TypeError, and ValueError around _load/parse and chunk construction; return 2 with an error object (or 4 for require, per item 8). For the no-id ValueError, either catch it in run_stream and return an observation or document run_stream's raise and let the CLI return a clean 2/4.
+
+F3
+severity: minor
+file: toolcall/validate.py:54-57 (allowlist) versus validate.py:4-6 (docstring), DESIGN.md:32, README.md:40
+reproduction: validate({"a":"x"}, {"properties":{"a":{"type":"string","title":"T","description":"D","$schema":"http://example.com/ns","default":"y"}}}) -> [] (accepted and ignored). DESIGN.md:32 and README.md:40 say any keyword outside the subset is unsupported, never ignored; validate.py:4-6 documents a subset that omits these four, but 54-57 allow them.
+fix: document title/description/$schema/default as allowed non-assertion annotations that are ignored, and add them to the docstring/DESIGN subset; or remove them from the allowlist. Documenting is safer because real-world schemas commonly carry title/description.
+
+F4
+severity: minor
+file: DESIGN.md:119-120 (error.code enumeration) versus toolcall/observe.py:112 and toolcall/cli.py:78
+reproduction: require_tool_call(["notacall"], ["a"])["error"]["code"] -> "invalid_tool_call"; CLI require with ["notacall"] exits 4 with that code. DESIGN.md:119-120 lists seven codes and omits invalid_tool_call.
+fix: add invalid_tool_call to the DESIGN.md and evidence/DESIGN.md error.code enumeration.
+
+F5
+severity: minor
+file: DESIGN.md:143 and evidence/DESIGN.md:143
+reproduction: ls evidence/ shows only DESIGN.md, PAIN.md, before_after.txt, and tests.txt. review1.txt and review2.txt are absent from this repo (sibling repos have them), yet DESIGN.md:143 claims they exist as blind-review artifacts.
+fix: delete the sentence or add the actual review outputs. Do not reference artifacts that are not in the tree.
+
+F6
+severity: minor
+file: toolcall/repair.py:43-47 (validity fast path), toolcall/chunks.py:136-141, toolcall/guard.py:110
+reproduction: repair_json('{"a":"x\x7fy"}') -> ({'a':'x\x7fy'}, []); the same for U+0085 and U+009B. run_stream executes a call containing DEL in the arguments. C0 (\x01) is refused. This is JSON-legal (RFC 8259 forbids only U+0000-U+001F), but it contradicts the unqualified "raw control characters inside strings refused" wording and the item's literal scope.
+fix: if the requirement is literal, pre-scan strings and refuse Cc characters (U+0000-U+001F and U+007F-U+009F); otherwise reword the doc/requirement to "C0 control characters (U+0000-U+001F)". Recommend rewording unless a downstream parser is known to reject DEL/C1.
+
+F7
+severity: minor
+file: DESCRIPTION.md:6 versus toolcall/repair.py:29-54 and 72-109
+reproduction: DESCRIPTION.md:6 says "malformed JSON is refused", but repair_json('{"a":1,}') -> ({'a':1}, ['removed_trailing_commas']) and test_repair asserts that behavior. The README and DESIGN are precise about conservative repair; DESCRIPTION is not.
+fix: reword DESCRIPTION to "semantics-changing malformed JSON is refused; fence/BOM/trailing commas outside strings are repaired and reported", or add a conservative-repair note.
+
+ALSO CHECKED
+- Counts: README says 79 tests, evidence/tests.txt says 79 OK, actual run is 79 OK. No stale count.
+- Exit codes: the documented 0/2/3/4 paths work. F2 covers exit 1 on malformed/missing input and the no-id ValueError; README's exit-4 line omits invalid_tool_call while DESIGN says "4 otherwise", so that is a wording gap under F2/F4, not a separate behavior defect.
+- Error codes: F4. The code also emits invalid_tool_call in two places that DESIGN does not list.
+- PII/secret/network: clean text scan for emails, /home paths, chat ids, Bearer tokens, private keys, and AWS/GitHub token shapes; none. Stdlib only, no network imports. ARCHITECTURE.svg parses and its 29 foreignObject labels match the flow (incomplete/complete/invalid/ok/fail/exception/require_tool_call/naive control). cover.png is binary; no text secret was found.
+- Tests and naive control: 79 pass, exit 0. The naive control is genuine: in a disposable copy with naive.py fixed to stop early execution, stop propagation, stop coercion, and stop silent success, exactly the four naive-specific assertions failed while the four guard assertions still passed. No tautological assertions found.
+- Evidence: evidence/before_after.txt matches the current examples/before_after.py output; evidence/tests.txt matches the current 79-test result (timing differs, which is expected).
+
+FINAL VERDICT: PASS (no critical/major). The 11 known items are fixed for their stated inputs. F1-F7 are minor: two crash/exit-code paths, one literal control-character gap that is JSON-legal, and four doc/claim mismatches. If F6 were treated as a hard requirement for every Cc character rather than C0, it would need promotion to major and a decision on whether to reject DEL/C1 or reword the requirement; I do not see an integrity, security, or regression impact from accepting them.

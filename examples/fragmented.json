@@ -1,0 +1,6 @@
+[
+  {"call_id": "call_34db6a0a9d314d71a8a74b3d", "name": "my_tool", "args": "", "index": 0},
+  {"call_id": "", "name": null, "args": "{", "index": 1},
+  {"call_id": "", "name": null, "args": "\"url\": \"http://mywebsite.com\"", "index": 2},
+  {"call_id": "", "name": null, "args": "}", "index": 3}
+]

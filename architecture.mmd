@@ -1,0 +1,19 @@
+flowchart TD
+    S[Stream chunks] --> A[CallAssembler]
+    A --> F{finish}
+    F -->|incomplete| I[IncompleteToolCall]
+    F -->|complete| V[validate args]
+    V -->|invalid| O1[Observation invalid_arguments]
+    V -->|ok| B[signature bind]
+    B -->|fail| O2[Observation argument_binding]
+    B -->|ok| E[Execute tool]
+    E -->|exception| O3[Observation tool_error]
+    E -->|ok| O4[Observation ok]
+    R[require_tool_call] --> D{One call?}
+    D -->|no| O5[no_tool_call / ambiguous_tool_call]
+    D -->|yes| O6[Single call]
+    N[Naive control] -->|early execution, propagated error, coercion, silent success| X[Reproduces the reported failures]
+    O1 --> U[Observation returned to the model]
+    O2 --> U
+    O3 --> U
+    O5 --> U
